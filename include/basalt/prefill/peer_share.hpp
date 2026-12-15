@@ -154,4 +154,74 @@ inline int peer_take(const ShareRates& r, const std::vector<int64_t>& ram_rows, 
     return best;
 }
 
+/// Multi-peer generalization of `peer_take`: assigns each RAM expert i (with `ram_rows[i]` rows) to -1 (main card) or
+/// peer card c in [0, peer_links.size()) to minimize the makespan across the main card and all peer cards.
+inline std::vector<int> peer_take_multi(double link0, double rows0, const std::vector<double>& peer_links,
+                                        const std::vector<double>& peer_rows_rate, const std::vector<int64_t>& ram_rows,
+                                        int64_t main_rows, double main_bytes, const std::vector<int64_t>& peer_rows_init,
+                                        double blob, double in_row, double out_row, double lead = 0) {
+    const size_t N = ram_rows.size();
+    const size_t P = peer_links.size();
+    std::vector<int> assign(N, -1);
+    if (P == 0 || link0 <= 0 || rows0 <= 0) return assign;
+    int64_t m_rows = main_rows;
+    double m_bytes = main_bytes;
+    int64_t all_peer_rows = 0;
+    std::vector<int64_t> p_rows = peer_rows_init;
+    p_rows.resize(P, 0);
+    std::vector<double> p_bytes(P, 0.0);
+    for (size_t c = 0; c < P; ++c) all_peer_rows += p_rows[c];
+
+    auto time_main = [&](int64_t mr, double mb, int64_t pr_tot) {
+        const double tb = (mb + (double) pr_tot * out_row) / link0 - lead;
+        const double tc = (double) mr / rows0;
+        return std::max(tb, tc);
+    };
+    auto time_peer = [&](size_t c, int64_t pr, double pb) {
+        if (peer_links[c] <= 0 || peer_rows_rate[c] <= 0) return 1e30;
+        const double tb = (pb + (double) pr * (in_row + out_row)) / peer_links[c];
+        const double tc = (double) pr / peer_rows_rate[c];
+        return std::max(tb, tc);
+    };
+
+    for (size_t i = 0; i < N; ++i) {
+        const int64_t r = ram_rows[i];
+        // Current max peer time excluding a candidate peer
+        double best_ms = 1e30;
+        int best_c = -1;
+
+        // Option -1: assign to main
+        {
+            double ms = time_main(m_rows + r, m_bytes + blob, all_peer_rows);
+            for (size_t c = 0; c < P; ++c) ms = std::max(ms, time_peer(c, p_rows[c], p_bytes[c]));
+            best_ms = ms;
+            best_c = -1;
+        }
+        // Option c: assign to peer c
+        for (size_t c = 0; c < P; ++c) {
+            if (peer_links[c] <= 0 || peer_rows_rate[c] <= 0) continue;
+            double ms = time_main(m_rows, m_bytes, all_peer_rows + r);
+            for (size_t j = 0; j < P; ++j) {
+                const int64_t pr = p_rows[j] + (j == c ? r : 0);
+                const double pb = p_bytes[j] + (j == c ? blob : 0.0);
+                ms = std::max(ms, time_peer(j, pr, pb));
+            }
+            if (ms < best_ms) {
+                best_ms = ms;
+                best_c = (int) c;
+            }
+        }
+        assign[i] = best_c;
+        if (best_c < 0) {
+            m_rows += r;
+            m_bytes += blob;
+        } else {
+            p_rows[(size_t) best_c] += r;
+            p_bytes[(size_t) best_c] += blob;
+            all_peer_rows += r;
+        }
+    }
+    return assign;
+}
+
 }  // namespace basalt::prefill

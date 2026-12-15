@@ -333,6 +333,10 @@ public:
     /// the layer's attention runs, `pre_route_cycles` main card SM-cycles a row.
     int peer_take(int layer, const std::vector<int64_t>& ram_rows, int64_t main_rows, double main_bytes, int64_t peer_rows,
                   int tokens, double pre_route_cycles) const;
+    const std::vector<std::unique_ptr<prefill::PeerShare>>& shares() const { return shares_; }
+    int layer_card(int layer) const { return layer_card_.empty() ? -1 : layer_card_[(size_t) layer]; }
+    std::vector<int> peer_take_multi(int layer, const std::vector<int64_t>& ram_rows, int64_t main_rows, double main_bytes,
+                                     const std::vector<int64_t>& peer_rows, int tokens, double pre_route_cycles) const;
     kernels::cpu::ExpertPool* pool() const { return pool_.get(); }
     /// The pool itself, shared: a second tier opens with ExpertTierSpec::shared_pool set to this and joins it (the
     /// split's two cards run one CPU worker budget).

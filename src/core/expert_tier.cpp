@@ -373,6 +373,30 @@ int ExpertTier::peer_take(int layer, const std::vector<int64_t>& ram_rows, int64
                               4.0 * (double) s_.n_embd, lead);
 }
 
+std::vector<int> ExpertTier::peer_take_multi(int layer, const std::vector<int64_t>& ram_rows, int64_t main_rows,
+                                             double main_bytes, const std::vector<int64_t>& peer_rows, int tokens,
+                                             double pre_route_cycles) const {
+    if (rates_.empty() || shares_.empty()) return std::vector<int>(ram_rows.size(), -1);
+    const prefill::ShareRates& r0 = rates_[(size_t) layer];
+    const double lead = r0.sm_hz0 > 0 ? (double) tokens * pre_route_cycles / r0.sm_hz0 : 0;
+    std::vector<double> plinks(shares_.size(), 0.0);
+    std::vector<double> prows(shares_.size(), 0.0);
+    // On Volta (sm_70), long read-ahead chunks (tokens > 0) are SM-compute-bound at ~1/8 of Blackwell's
+    // kMmqMacsPerSmCycle=128, so scale rows rate there to balance SM work (~128/128/128); keep 1.0 for short
+    // non-ahead chunks (tokens == 0) which are PCIe-transfer-bound.
+    const double row_scale = tokens > 0 ? (1.0 / 8.0) : 1.0;
+    for (size_t c = 0; c < shares_.size(); ++c) {
+        const int ref_l = (c < blocks_.lo.size() && blocks_.lo[c] < (int) rates_.size()) ? blocks_.lo[c] : layer;
+        plinks[c] = rates_[(size_t) ref_l].link1;
+        prows[c] = rates_[(size_t) ref_l].rows1 * row_scale;
+    }
+    return prefill::peer_take_multi(
+        r0.link0, r0.rows0 * row_scale, plinks, prows, ram_rows, main_rows, main_bytes, peer_rows,
+        (double) s_.layers[(size_t) layer].blob_bytes,
+        (double) (prefill::mmq::q8_bytes(2, s_.n_embd) - prefill::mmq::q8_bytes(1, s_.n_embd)),
+        4.0 * (double) s_.n_embd, lead);
+}
+
 // Second card `card`'s prompt share takes its buffers before the card's slots are sized, and the prices of its layers.
 bool ExpertTier::open_share(size_t card, std::string& err) {
     // A model that states no prompt chunk has no prompt share: the peer holds and computes experts, and the model's own
